@@ -69,11 +69,14 @@ Use `study_filter` parameter to target a specific indicator by name substring (e
 - `draw_clear` → remove all
 
 ### "Mirror my positions"
-Follow `skills/t212-portfolio-sync/SKILL.md`. From Trading 212 CSVs, `t212-tv` in `portfolio/` writes a plan, then:
+Follow `skills/t212-portfolio-sync/SKILL.md`. It snapshots pending orders and positions from the Trading 212 web app (`portfolio/browser/t212_snapshot.js`, then `t212-tv live import`), and `t212-tv monitor` tracks them against live prices. From a snapshot or CSV exports, `t212-tv` in `portfolio/` writes a plan, then:
 - `portfolio_apply` → syncs the plan's watchlists, paged layout and entry lines in one attached session
 - `portfolio_page` → flips the layout to a page or feed (`next`, `prev`, a number; `feed: "boats"` for out-of-hours prices)
 - `portfolio_verify` → compares TradingView with the plan, without writing
 - `portfolio_pnl` → unrealized P&L per asset: amount, percent, weight and contribution as percent of the portfolio, plus totals. Uses scanner prices, so it needs no chart (`feed: "perp"` for out-of-hours, `base: "GBP"` to total in another currency)
+
+### "Trading 212 account: history, refresh, alerts, orders"
+Follow `skills/t212-account/SKILL.md`; run `scripts/t212.sh help`. Never run `t212-order buy|sell|move|cancel` or work around its checks: give the user the command to run.
 
 ### "Manage watchlists and layouts"
 - `watchlist_list` → all lists with ids and symbols
@@ -83,7 +86,7 @@ Follow `skills/t212-portfolio-sync/SKILL.md`. From Trading 212 CSVs, `t212-tv` i
 - `layout_save` → save it
 
 ### "Manage alerts"
-- `alert_create` → set price alert (condition: "crossing", "greater_than", "less_than")
+- `alert_create` → set price alert (condition: "crossing", "greater_than", "less_than"; optional `symbol`, `expiry_days`, 0 = open-ended)
 - `alert_list` → view active alerts
 - `alert_delete` → remove alerts
 
@@ -95,7 +98,8 @@ Follow `skills/t212-portfolio-sync/SKILL.md`. From Trading 212 CSVs, `t212-tv` i
 - `capture_screenshot` → take a screenshot (regions: "full", "chart", "strategy_tester")
 
 ### "TradingView isn't running"
-- `tv_launch` → auto-detect and launch TradingView with CDP on Mac/Win/Linux
+- `scripts/tv-open.sh` → start it with a debug port without closing a running app
+- `tv_launch` → auto-detect and launch TradingView with CDP on Mac/Win/Linux (closes a running app by default)
 - `tv_health_check` → verify connection is working
 
 ## Context Management Rules

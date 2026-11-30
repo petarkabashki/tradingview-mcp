@@ -1,28 +1,29 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectView, feedExchanges, levelMatches, onListing, pageCount, pageEntries, pickGrid,
+  detectView, feedExchanges, levelMatches, missingPrices, onListing, pageCount, pageEntries, pickGrid, sparePanes,
   resolvePage, sameTicker, validatePlan,
 } from '../src/core/portfolio.js';
 
 const line = { color: '#00C853', width: 4, style: 2, tag: 'T212 entry' };
-const position = (ticker, price = 10, exchange = 'NASDAQ') => ({
-  ticker, tv_symbol: `${exchange}:${ticker}`, entry_price: price,
+const level = (price, kind = 'entry') => ({ kind, price, quantity: 1, account: '' });
+const instrument = (ticker, price = 10, exchange = 'NASDAQ') => ({
+  ticker, tv_symbol: `${exchange}:${ticker}`, levels: [level(price)],
 });
-const positions = [position('AAA', 10.5), position('BBB', 20, 'NYSE')];
+const instruments = [instrument('AAA', 10.5), instrument('BBB', 20, 'NYSE')];
 const plan = (overrides = {}) => ({
-  version: 4,
+  version: 5,
   watchlist: { name: 'list', id: null },
   layout: { name: 'layout', id: null },
   page_size: 2,
-  positions,
+  instruments,
   feeds: [],
   line,
   indicator: { name: 'Entries', source: 'indicator("Entries", overlay=true)' },
   ...overrides,
 });
 
-const five = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE'].map(t => position(t));
+const five = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE'].map(t => instrument(t));
 const boats = {
   name: 'boats',
   watchlist: { name: 'night' },
@@ -34,19 +35,19 @@ const perp = {
   symbols: { AAA: 'BINANCE:AAAUSDT.P', BBB: 'BINANCE:BBBXUSDT.P' },
   extras: ['CME_MINI:ES1!'],
 };
-const paged = plan({ positions: five, feeds: [boats, perp] });
+const paged = plan({ instruments: five, feeds: [boats, perp] });
 
 describe('validatePlan', () => {
   it('accepts a good plan', () => {
-    assert.equal(validatePlan(plan()).version, 4);
+    assert.equal(validatePlan(plan()).version, 5);
   });
 
-  it('accepts more positions than one page holds', () => {
-    assert.equal(validatePlan(paged).positions.length, 5);
+  it('accepts more instruments than one page holds', () => {
+    assert.equal(validatePlan(paged).instruments.length, 5);
   });
 
-  it('refuses a plan from before the entries indicator', () => {
-    assert.throws(() => validatePlan(plan({ version: 3 })), /Unsupported plan version/);
+  it('refuses a plan from before order levels', () => {
+    assert.throws(() => validatePlan(plan({ version: 4 })), /Unsupported plan version/);
   });
 
   it('needs an indicator', () => {
@@ -69,31 +70,45 @@ describe('validatePlan', () => {
   });
 
   it('rejects a bare ticker, which TradingView could map to any exchange', () => {
-    assert.throws(() => validatePlan(plan({ positions: [{ ticker: 'A', tv_symbol: 'AAA', entry_price: 1 }] })), /Bad tv_symbol/);
+    assert.throws(() => validatePlan(plan({ instruments: [{ ticker: 'A', tv_symbol: 'AAA', levels: [level(1)] }] })), /Bad tv_symbol/);
   });
 
   it('rejects a symbol carrying script characters', () => {
-    const bad = [{ ticker: 'A', tv_symbol: 'NASDAQ:A"+alert(1)', entry_price: 1 }];
-    assert.throws(() => validatePlan(plan({ positions: bad })), /Bad tv_symbol/);
+    const bad = [{ ticker: 'A', tv_symbol: 'NASDAQ:A"+alert(1)', levels: [level(1)] }];
+    assert.throws(() => validatePlan(plan({ instruments: bad })), /Bad tv_symbol/);
   });
 
-  it('rejects duplicate positions', () => {
-    assert.throws(() => validatePlan(plan({ positions: [position('A', 1), position('A', 2)] })), /Duplicate position/);
+  it('rejects duplicate instruments', () => {
+    assert.throws(() => validatePlan(plan({ instruments: [instrument('A', 1), instrument('A', 2)] })), /Duplicate instrument/);
   });
 
   it('rejects one ticker on two listings, since feeds key by ticker', () => {
-    const twice = [position('A', 1), position('A', 2, 'NYSE')];
-    assert.throws(() => validatePlan(plan({ positions: twice })), /Duplicate ticker/);
+    const twice = [instrument('A', 1), instrument('A', 2, 'NYSE')];
+    assert.throws(() => validatePlan(plan({ instruments: twice })), /Duplicate ticker/);
   });
 
-  for (const entry_price of [0, -1, NaN, '10']) {
-    it(`rejects entry price ${entry_price}`, () => {
-      assert.throws(() => validatePlan(plan({ positions: [{ ...position('A'), entry_price }] })), /Bad entry_price/);
+  for (const price of [0, -1, NaN, '10']) {
+    it(`rejects level price ${price}`, () => {
+      assert.throws(() => validatePlan(plan({ instruments: [instrument('A', price)] })), /Bad level price/);
     });
   }
 
+  it('accepts several order levels on one instrument', () => {
+    const levels = [level(10), level(8, 'buy_limit'), level(14, 'sell_stop')];
+    assert.ok(validatePlan(plan({ instruments: [{ ...instrument('A'), levels }] })));
+  });
+
+  it('rejects an unknown level kind', () => {
+    const levels = [level(8, 'short')];
+    assert.throws(() => validatePlan(plan({ instruments: [{ ...instrument('A'), levels }] })), /Bad level kind/);
+  });
+
+  it('rejects an instrument with nothing to draw', () => {
+    assert.throws(() => validatePlan(plan({ instruments: [{ ...instrument('A'), levels: [] }] })), /No levels/);
+  });
+
   it('rejects an empty plan, so a sync can never blank a layout', () => {
-    assert.throws(() => validatePlan(plan({ positions: [] })), /no positions/);
+    assert.throws(() => validatePlan(plan({ instruments: [] })), /no instruments/);
   });
 
   it('rejects an unusable line style', () => {
@@ -134,12 +149,13 @@ describe('pages', () => {
     assert.throws(() => pickGrid(17), /largest grid/);
   });
 
-  it('slices the positions in order', () => {
+  it('slices the instruments in order', () => {
     assert.deepEqual(pageEntries(paged, 1).map(e => e.tv_symbol), ['NASDAQ:CCC', 'NASDAQ:DDD']);
   });
 
-  it('keeps the entry price when showing a feed', () => {
-    assert.equal(pageEntries(plan({ feeds: [{ ...boats, symbols: { AAA: 'BOATS:AAA' } }] }), 0, 'boats')[0].entry_price, 10.5);
+  it('keeps the levels when showing a feed', () => {
+    const feeds = [{ ...boats, symbols: { AAA: 'BOATS:AAA' } }];
+    assert.equal(pageEntries(plan({ feeds }), 0, 'boats')[0].levels[0].price, 10.5);
   });
 
   it('shows the feed symbol, and the primary listing where the feed has none', () => {
@@ -210,7 +226,7 @@ describe('feedExchanges', () => {
     assert.deepEqual(feedExchanges(paged), ['BOATS', 'BINANCE']);
   });
 
-  it('leaves out an exchange a position trades on', () => {
+  it('leaves out an exchange an instrument trades on', () => {
     const feeds = [{ ...boats, symbols: { AAA: 'NYSE:AAA' } }];
     assert.deepEqual(feedExchanges(plan({ feeds })), []);
   });
@@ -289,5 +305,22 @@ describe('levelMatches', () => {
   it('treats a chart with no line as no match', () => {
     assert.equal(levelMatches([], 10), false);
     assert.equal(levelMatches(undefined, 10), false);
+  });
+});
+
+describe('missingPrices', () => {
+  it('lists only the planned levels a chart has not drawn', () => {
+    assert.deepEqual(missingPrices([10, 8], [level(10), level(8, 'buy_limit'), level(14, 'sell_limit')]), [14]);
+  });
+
+  it('is empty once every level is drawn', () => {
+    assert.deepEqual(missingPrices([10], [level(10)]), []);
+  });
+});
+
+describe('sparePanes', () => {
+  it('lists the panes a page leaves empty', () => {
+    assert.deepEqual(sparePanes('6', 5), [5]);
+    assert.deepEqual(sparePanes('4', 4), []);
   });
 });

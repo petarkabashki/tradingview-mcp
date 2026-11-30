@@ -37,24 +37,42 @@ def load_overrides(path: Path) -> dict[str, str]:
     return tomllib.loads(path.read_text(encoding="utf-8")).get("symbols", {})
 
 
+def _matches(ticker: str, results: list[dict], exchanges: set[str]) -> set[str]:
+    return {
+        r["full_name"]
+        for r in results
+        if r.get("symbol") == ticker and r.get("type") in SHARE_TYPES and r.get("exchange") in exchanges
+    }
+
+
 def pick_symbol(position: Position, results: list[dict]) -> tuple[str | None, str]:
     """Return (symbol, "") for exactly one candidate, or (None, reason)."""
     exchanges = PRIMARY_EXCHANGES.get(position.currency)
     if exchanges is None:
         return None, f"no primary exchanges known for {position.currency}"
 
-    candidates = {
-        r["full_name"]
-        for r in results
-        if r.get("symbol") == position.ticker
-        and r.get("type") in SHARE_TYPES
-        and r.get("exchange") in exchanges
-    }
+    # The web snapshot names the exchange, which settles a ticker listed on several.
+    if position.market in exchanges:
+        exchanges = {position.market}
+
+    candidates = _matches(position.ticker, results, exchanges)
+    if not candidates and "LSE" in exchanges:
+        # TradingView writes short London tickers with a trailing dot: LSE:RR.
+        candidates = _matches(f"{position.ticker}.", results, {"LSE"})
     if len(candidates) == 1:
         return candidates.pop(), ""
     if candidates:
         return None, f"ambiguous: {sorted(candidates)}"
     return None, f"no {position.currency} stock listing among {len(results)} results"
+
+
+def find_symbol(position: Position, search: Search) -> tuple[str | None, str]:
+    symbol, why = pick_symbol(position, search(position.ticker))
+    london = "LSE" in PRIMARY_EXCHANGES.get(position.currency, set())
+    if symbol is None and london and not why.startswith("ambiguous"):
+        # A search for RR does not list LSE:RR. at all; the dotted spelling does.
+        symbol = pick_symbol(position, search(f"{position.ticker}."))[0]
+    return symbol, "" if symbol else why
 
 
 def resolve_all(
@@ -63,15 +81,20 @@ def resolve_all(
     overrides: dict[str, str],
     known: dict[str, str],
 ) -> dict[str, str]:
-    """Return {isin: tv_symbol}. Overrides win, then earlier resolutions, then search."""
+    """Return {key: tv_symbol}. Overrides win, then earlier resolutions, then search.
+
+    Takes positions and pending orders alike; an instrument in both is searched once.
+    """
     resolved, failures = {}, {}
     for position in positions:
-        key = position.isin or position.ticker
-        override = overrides.get(position.isin) or overrides.get(position.ticker)
+        key = position.key
+        if key in resolved or position.ticker in failures:
+            continue
+        override = overrides.get(position.isin) or overrides.get(position.code) or overrides.get(position.ticker)
         if override or key in known:
             resolved[key] = override or known[key]
             continue
-        symbol, why = pick_symbol(position, search(position.ticker))
+        symbol, why = find_symbol(position, search)
         if symbol:
             resolved[key] = symbol
         else:

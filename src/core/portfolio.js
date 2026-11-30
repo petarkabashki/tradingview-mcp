@@ -1,13 +1,13 @@
 /**
- * Apply a position plan to TradingView: a single layout that pages through the
- * positions, watchlists, and an entry line for each position. A tab holds only
- * so many charts (8 on Premium), so a page shows a slice of the positions and
- * `page` flips the same panes to the next slice.
+ * Apply a Trading 212 plan to TradingView: a single layout that pages through
+ * the instruments, watchlists, and a line for each entry price and pending
+ * order. A tab holds only so many charts (8 on Premium), so a page shows a slice
+ * of the instruments and `page` flips the same panes to the next slice.
  *
- * The entry lines come from one saved Pine indicator that holds every entry
- * price and looks up the symbol it is running on. A drawing stays with its pane
+ * The lines come from one saved Pine indicator that holds every level and looks
+ * up the symbol it is running on. A drawing stays with its pane
  * and symbol, so it cannot follow a symbol picked from the watchlist; a study
- * stays with the pane, so any symbol shown there gets its line. Drawn lines from
+ * stays with the pane, so any symbol shown there gets its lines. Drawn lines from
  * earlier versions are removed as their pane shows them.
  *
  * This all runs in a single process on purpose. A separate `tv` process attaches
@@ -15,8 +15,8 @@
  * layout happens to be first. Here we attach to the plan's layout, and every
  * write first confirms that layout is still the one attached.
  *
- * The plan is produced by the Python tooling in portfolio/ and contains no
- * orders: nothing here talks to a broker.
+ * The plan is produced by the Python tooling in portfolio/. It records pending
+ * orders to draw them; nothing here talks to a broker or places an order.
  */
 import { evaluate, getChartApi, getClient, safeString } from '../connection.js';
 import { readFile } from 'node:fs/promises';
@@ -40,6 +40,7 @@ const PRIMARY = 'primary';
 const LEVEL_TOLERANCE = 0.01;
 const TV_SYMBOL = /^[A-Z0-9_.-]+:[A-Z0-9_.!-]+$/;
 const FEED_NAME = /^[a-z0-9_-]+$/;
+const LEVEL_KINDS = new Set(['entry', 'buy_limit', 'sell_limit', 'buy_stop', 'sell_stop']);
 
 function validateFeeds(plan, tickers) {
   const names = new Set();
@@ -61,27 +62,31 @@ function validateFeeds(plan, tickers) {
 
 /** Throws on the first problem, so a bad plan never reaches the live app. */
 export function validatePlan(plan) {
-  if (plan?.version !== 4) throw new Error(`Unsupported plan version: ${plan?.version}`);
+  if (plan?.version !== 5) throw new Error(`Unsupported plan version: ${plan?.version}`);
   if (!plan.watchlist?.name?.trim()) throw new Error('Plan needs watchlist.name');
   if (!plan.layout?.name?.trim()) throw new Error('Plan needs layout.name');
   if (!Number.isInteger(plan.page_size) || plan.page_size < 1 || plan.page_size > 16) {
     throw new Error(`Bad page_size: ${plan.page_size}`);
   }
 
-  const { positions } = plan;
-  if (!Array.isArray(positions) || positions.length === 0) throw new Error('Plan has no positions');
+  const { instruments } = plan;
+  if (!Array.isArray(instruments) || instruments.length === 0) throw new Error('Plan has no instruments');
 
   const symbols = new Set();
   const tickers = new Set();
-  for (const p of positions) {
-    if (!TV_SYMBOL.test(p.tv_symbol || '')) throw new Error(`Bad tv_symbol: ${p.tv_symbol}`);
-    if (symbols.has(p.tv_symbol)) throw new Error(`Duplicate position: ${p.tv_symbol}`);
-    symbols.add(p.tv_symbol);
-    if (!p.ticker?.trim()) throw new Error(`Position ${p.tv_symbol} needs a ticker`);
-    if (tickers.has(p.ticker)) throw new Error(`Duplicate ticker: ${p.ticker}`);
-    tickers.add(p.ticker);
-    if (!Number.isFinite(p.entry_price) || p.entry_price <= 0) {
-      throw new Error(`Bad entry_price for ${p.tv_symbol}: ${p.entry_price}`);
+  for (const item of instruments) {
+    if (!TV_SYMBOL.test(item.tv_symbol || '')) throw new Error(`Bad tv_symbol: ${item.tv_symbol}`);
+    if (symbols.has(item.tv_symbol)) throw new Error(`Duplicate instrument: ${item.tv_symbol}`);
+    symbols.add(item.tv_symbol);
+    if (!item.ticker?.trim()) throw new Error(`Instrument ${item.tv_symbol} needs a ticker`);
+    if (tickers.has(item.ticker)) throw new Error(`Duplicate ticker: ${item.ticker}`);
+    tickers.add(item.ticker);
+    if (!Array.isArray(item.levels) || item.levels.length === 0) throw new Error(`No levels for ${item.tv_symbol}`);
+    for (const level of item.levels) {
+      if (!LEVEL_KINDS.has(level.kind)) throw new Error(`Bad level kind for ${item.tv_symbol}: ${level.kind}`);
+      if (!Number.isFinite(level.price) || level.price <= 0) {
+        throw new Error(`Bad level price for ${item.tv_symbol}: ${level.price}`);
+      }
     }
   }
   validateFeeds(plan, tickers);
@@ -107,7 +112,12 @@ export function pickGrid(count) {
   return grid;
 }
 
-export const pageCount = plan => Math.ceil(plan.positions.length / plan.page_size);
+export const pageCount = plan => Math.ceil(plan.instruments.length / plan.page_size);
+
+/** Panes of a grid that a page with `used` entries leaves empty. */
+export function sparePanes(grid, used) {
+  return Array.from({ length: Math.max(0, GRID_CAPACITY[grid] - used) }, (_, i) => used + i);
+}
 
 function findFeed(plan, name) {
   if (!name || name === PRIMARY) return null;
@@ -118,18 +128,18 @@ function findFeed(plan, name) {
 }
 
 /**
- * What one page shows. A position the feed does not carry stays on its primary
+ * What one page shows. An instrument the feed does not carry stays on its primary
  * listing and is marked, so a page never has a gap.
  */
 export function pageEntries(plan, page, feedName = null) {
   const feed = findFeed(plan, feedName);
   const start = page * plan.page_size;
-  return plan.positions.slice(start, start + plan.page_size).map((p) => {
+  return plan.instruments.slice(start, start + plan.page_size).map((p) => {
     const symbol = feed?.symbols?.[p.ticker];
     return {
       ticker: p.ticker,
       tv_symbol: symbol || p.tv_symbol,
-      entry_price: p.entry_price,
+      levels: p.levels,
       fallback: Boolean(feed) && !symbol,
     };
   });
@@ -164,7 +174,7 @@ const tickerOf = s => String(s ?? '').split(':').pop();
 
 /** Exchanges only feeds use. BATS stands in for NASDAQ, so it never counts. */
 export function feedExchanges(plan) {
-  const primary = new Set(plan.positions.map(p => exchangeOf(p.tv_symbol)));
+  const primary = new Set(plan.instruments.map(p => exchangeOf(p.tv_symbol)));
   const found = (plan.feeds ?? []).flatMap(f => Object.values(f.symbols ?? {}).map(exchangeOf));
   return [...new Set(found)].filter(e => !primary.has(e));
 }
@@ -184,7 +194,7 @@ export function onListing(live, want, exchanges = []) {
 /** Work out the page and feed showing, from the visible panes. Needs no saved state. */
 export function detectView(plan, visible) {
   const index = new Map();
-  plan.positions.forEach((p, i) => {
+  plan.instruments.forEach((p, i) => {
     index.set(tickerOf(p.tv_symbol), i);
     for (const feed of plan.feeds ?? []) {
       const symbol = feed.symbols?.[p.ticker];
@@ -205,9 +215,14 @@ export function detectView(plan, visible) {
   return { page, feed: (plan.feeds ?? []).find(shows)?.name ?? null };
 }
 
-/** True when the indicator's levels on a chart include the entry price. */
+/** True when the indicator's levels on a chart include the price. */
 export function levelMatches(levels, price) {
   return (levels ?? []).some(level => Math.abs(level - price) < LEVEL_TOLERANCE);
+}
+
+/** The planned prices the indicator has not drawn. */
+export function missingPrices(drawn, levels) {
+  return levels.map(l => l.price).filter(price => !levelMatches(drawn, price));
 }
 
 async function assertLayout(expected) {
@@ -383,9 +398,16 @@ async function syncPane(index, entry, plan, exchanges, target, { settle = false,
   const drawn = await (settle ? settledEntryLines : readEntryLines)(plan.line.tag);
   for (const old of drawn) await drawing.removeOne({ entity_id: old.id });
   return {
-    pane: index, ticker: entry.ticker, symbol: entry.tv_symbol, price: entry.entry_price,
+    pane: index, ticker: entry.ticker, symbol: entry.tv_symbol, levels: entry.levels,
     fallback: entry.fallback, indicator, drawn_lines_removed: drawn.length,
   };
+}
+
+async function spareStudies(index, name, target) {
+  await assertLayout(target);
+  await pane.focus({ index });
+  await new Promise(r => setTimeout(r, 300));
+  return entryStudies(name);
 }
 
 /** Put one page on the panes, repairing the indicator on each. */
@@ -398,6 +420,10 @@ async function showPage(plan, page, feed, target, options) {
   const panes = [];
   for (const [index, entry] of entries.entries()) {
     panes.push(await syncPane(index, entry, plan, exchanges, target, options));
+  }
+  // A study left on a spare pane keeps drawing the levels it was added with.
+  for (const index of sparePanes(pickGrid(entries.length), entries.length)) {
+    await removeStudies(await spareStudies(index, plan.indicator.name, target));
   }
   await assertLayout(target);
   await pane.focus({ index: 0 });
@@ -416,13 +442,13 @@ export async function loadPlan(path) {
 }
 
 /** Levels the indicator draws on the chart showing now, once it has run on this symbol. */
-async function entryLevels(name, price) {
+async function drawnLevels(name, expected) {
   const deadline = Date.now() + 8000;
   let levels = [];
   while (Date.now() < deadline) {
     const { studies } = await data.getPineLines({ study_filter: name });
     levels = studies?.[0]?.horizontal_levels ?? [];
-    if (levelMatches(levels, price)) break;
+    if (missingPrices(levels, expected).length === 0) break;
     await new Promise(r => setTimeout(r, 400));
   }
   return levels;
@@ -443,15 +469,20 @@ async function inspectPage(plan, page, target) {
     const studies = await entryStudies(plan.indicator.name);
     if (studies.length !== 1) problems.push(`${label}: ${studies.length} "${plan.indicator.name}" studies, expected 1`);
 
-    const levels = studies.length ? await entryLevels(plan.indicator.name, entry.entry_price) : [];
-    if (levelMatches(levels, entry.entry_price)) {
-      lines.push({ page: page + 1, pane: index, symbol: entry.tv_symbol, price: entry.entry_price });
+    const levels = studies.length ? await drawnLevels(plan.indicator.name, entry.levels) : [];
+    const missing = missingPrices(levels, entry.levels);
+    if (missing.length === 0) {
+      lines.push({ page: page + 1, pane: index, symbol: entry.tv_symbol, prices: entry.levels.map(l => l.price) });
     } else {
-      problems.push(`${label}: no entry line at ${entry.entry_price} from the indicator (saw ${levels.join(', ') || 'none'})`);
+      problems.push(`${label}: no line at ${missing.join(', ')} from the indicator (saw ${levels.join(', ') || 'none'})`);
     }
 
     const drawn = await settledEntryLines(plan.line.tag);
     if (drawn.length) problems.push(`${label}: ${drawn.length} leftover drawn line(s)`);
+  }
+  for (const index of sparePanes(pickGrid(entries.length), entries.length)) {
+    const studies = await spareStudies(index, plan.indicator.name, target);
+    if (studies.length) problems.push(`page ${page + 1} pane ${index}: spare pane still runs "${plan.indicator.name}"`);
   }
   return { problems, lines };
 }
@@ -469,7 +500,7 @@ async function inspectPages(plan, target) {
 /** The primary list, then one list per feed. */
 function plannedLists(plan) {
   return [
-    { label: PRIMARY, ref: plan.watchlist, symbols: plan.positions.map(p => p.tv_symbol) },
+    { label: PRIMARY, ref: plan.watchlist, symbols: plan.instruments.map(p => p.tv_symbol) },
     ...(plan.feeds ?? []).map(f => ({ label: f.name, ref: f.watchlist, symbols: feedSymbols(f) })),
   ].filter(l => l.symbols.length > 0);
 }

@@ -2,7 +2,6 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
-
 from t212_tv.pnl import compute, render_table, to_json
 from t212_tv.positions import Position
 

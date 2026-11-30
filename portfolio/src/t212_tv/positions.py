@@ -22,6 +22,14 @@ class Position:
     cost: Decimal
     first_buy: datetime
     trade_count: int
+    # Only the web snapshot gives these: Trading 212's instrument code and exchange.
+    code: str = ""
+    market: str = ""
+
+    @property
+    def key(self) -> str:
+        """Identity used to remember this instrument's TradingView symbol."""
+        return self.isin or self.code or self.ticker
 
 
 def _key(trade: Trade) -> str:

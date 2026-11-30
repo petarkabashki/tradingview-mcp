@@ -291,9 +291,11 @@ Read `line.new()`, `label.new()`, `table.new()`, `box.new()` output from any vis
 | `portfolio_verify` | Compare TradingView with a plan, without writing |
 | `portfolio_pnl` | Unrealized P&L per position: amount, percent, and percent of the portfolio |
 
-`portfolio/` is a [uv](https://docs.astral.sh/uv/) project that turns Trading 212 CSV exports into such a plan and keeps markdown notes on what it manages:
+`portfolio/` is a [uv](https://docs.astral.sh/uv/) project that turns Trading 212 data into such a plan and keeps markdown notes on what it manages. The data is either CSV exports (positions only) or read-only snapshots of the web app (positions and pending orders), taken with `portfolio/browser/t212_snapshot.js`:
 
 ```bash
+uv run --project portfolio t212-tv --ingest <folder> live import <folder>/inbox/*.txt  # store web snapshots
+uv run --project portfolio t212-tv --ingest <folder> monitor        # pending orders and positions against live prices
 uv run --project portfolio t212-tv --ingest <folder> positions      # open positions and entry prices
 uv run --project portfolio t212-tv --ingest <folder> sync           # update TradingView and the notes
 uv run --project portfolio t212-tv --ingest <folder> page next      # flip the layout to the next page
@@ -303,7 +305,23 @@ uv run --project portfolio t212-tv --ingest <folder> verify --reload
 uv run --project portfolio t212-tv --ingest <folder> pnl            # unrealized P&L per position and in total
 ```
 
-All positions share one layout, in pages of `--page-size` charts: 8 by default, the Premium limit, or 4. Each has a thick green dashed line at its entry price. A private Pine indicator on each pane draws it, so any held symbol picked in that pane shows its line too. Feeds show the same positions from another provider, such as BOATS overnight or crypto perpetuals, to follow prices outside US hours. The `t212-portfolio-sync` skill in `skills/` has the full workflow. Keep your exports out of git; `ingest/` is ignored.
+All positions and ordered instruments share one layout, in pages of `--page-size` charts: 8 by default, the Premium limit, or 4. A thick green dashed line marks an entry price and a solid line each pending order. A private Pine indicator on each pane draws them, so any of those symbols picked in that pane shows its lines too. Feeds show the same positions from another provider, such as BOATS overnight or crypto perpetuals, to follow prices outside US hours. The `t212-portfolio-sync` skill in `skills/` has the full workflow. Keep your exports out of git; `ingest/` is ignored.
+
+#### Account, history, alerts and orders
+
+`scripts/t212.sh help` is one entry point for all of it; `scripts/t212.sh open` starts TradingView with its debug port without closing a running app. With your own [Trading 212 API key](https://docs.trading212.com/api) (beta; Invest and Stocks ISA):
+
+```bash
+scripts/t212.sh keys add isa --account "STOCKS ISA"   # asks for the key; stored in ~/.config/t212-tv
+scripts/t212.sh refresh                               # pending orders and positions, no browser
+scripts/t212.sh history sync                          # past orders, fills, dividends and cash into SQLite
+scripts/t212.sh history import                        # the same store, from CSV exports (no key needed)
+scripts/t212.sh history export                        # CSV, with ISINs for pricing against other sources
+scripts/t212.sh alerts                                # dry run: a TradingView alert per pending order
+scripts/t212.sh alerts --apply --prune
+```
+
+`t212-order` (`scripts/t212.sh order`) lists, places, cancels and moves limit orders. It is for a person at a terminal: it requires `--env demo|live`, refuses to run inside a coding agent or without a TTY, asks you to type the order out, and never retries a request. Those checks prevent accidents; anything able to read a stored key can call the API, so use a read-only key for refresh, give execution rights only to a separate trade key (or type it at each run), and restrict keys by IP. A move is a cancel followed by a new order, because the API has no modify request. The `t212-account` skill has the details. Nothing here is financial advice, and the order tool has been tested against a stand-in, not Trading 212's servers.
 
 ### Pine Script Development
 

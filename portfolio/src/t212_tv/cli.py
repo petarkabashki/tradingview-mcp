@@ -6,16 +6,35 @@ import os
 import subprocess
 import sys
 import urllib.error
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from t212_tv import pnl
-from t212_tv.feeds import USABLE, add_feed, load_feeds, pin_symbol, plan_feeds, remove_feed, resolve_feed, resolve_ticker, scan
+from t212_tv.account_cli import add_account_commands
+from t212_tv import live, monitor, pnl
+from t212_tv.feeds import (
+    USABLE,
+    add_feed,
+    load_feeds,
+    pin_symbol,
+    plan_feeds,
+    remove_feed,
+    resolve_feed,
+    resolve_ticker,
+    scan,
+)
 from t212_tv.notes import render, write_notes
 from t212_tv.parser import ExportError, read_exports
-from t212_tv.plan import DEFAULT_LAYOUT, DEFAULT_PAGE_SIZE, DEFAULT_WATCHLIST, build_plan, plan_pages
-from t212_tv.positions import build_positions
+from t212_tv.plan import (
+    DEFAULT_LAYOUT,
+    DEFAULT_PAGE_SIZE,
+    DEFAULT_WATCHLIST,
+    build_plan,
+    collect_instruments,
+    plan_pages,
+)
+from t212_tv.positions import PRICE_PLACES, build_positions
 from t212_tv.resolve import UnresolvedSymbols, load_overrides, resolve_all
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -66,25 +85,61 @@ def save_state(ingest: Path, state: dict) -> None:
     (ingest / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def load_positions(ingest: Path):
-    sources = sorted(ingest.glob("*.csv"))
-    if not sources:
-        raise ExportError(f"No CSV exports in {ingest}")
-    positions, closed = build_positions(read_exports(sources))
-    return positions, closed, [p.name for p in sources]
+@dataclass
+class Book:
+    """What there is to chart, from either source."""
+
+    positions: list  # one per instrument, pooled across accounts
+    holdings: list  # (account, position)
+    orders: list  # (account, order); only the web snapshot has them
+    closed: list
+    sources: list
+
+    @property
+    def instruments(self) -> list:
+        return [*self.positions, *(order for _, order in self.orders)]
 
 
-def base_entries(state: dict, positions) -> list[dict]:
-    return [{"ticker": p.ticker, "tv_symbol": state["symbols"][p.isin or p.ticker]} for p in positions]
+def source_of(args) -> str:
+    """The web snapshot wins when there is one: it has the pending orders."""
+    if args.source != "auto":
+        return args.source
+    return "live" if (args.ingest / live.LIVE_FILE).exists() else "csv"
 
 
-def refresh_feeds(args, state: dict, positions, force: bool = False) -> None:
+def load_book(args) -> Book:
+    if source_of(args) == "live":
+        stored = live.load_live(args.ingest)
+        if not stored["accounts"]:
+            raise ExportError(f"No web snapshot in {args.ingest}; run `t212-tv live import` first")
+        sources = [f"web snapshot of {name} taken {r['taken_at']}" for name, r in stored["accounts"].items()]
+        return Book(live.live_positions(stored), live.account_positions(stored), live.live_orders(stored), [], sources)
+
+    files = sorted(args.ingest.glob("*.csv"))
+    if not files:
+        raise ExportError(f"No CSV exports in {args.ingest}")
+    positions, closed = build_positions(read_exports(files))
+    return Book(positions, [("", p) for p in positions], [], closed, [f.name for f in files])
+
+
+def resolve_book(args, state: dict, book: Book) -> None:
+    overrides = load_overrides(args.ingest / OVERRIDES_FILE)
+    state["symbols"] = resolve_all(book.instruments, search, overrides, state.get("symbols", {}))
+
+
+def base_entries(state: dict, book: Book) -> list[dict]:
+    """The listings a feed can stand in for. Feeds are US venues, so dollars only."""
+    instruments = collect_instruments(book.holdings, book.orders, state["symbols"])
+    return [{"ticker": i["ticker"], "tv_symbol": i["tv_symbol"]} for i in instruments if i["currency"] == "USD"]
+
+
+def refresh_feeds(args, state: dict, book: Book, force: bool = False) -> None:
     """Check tickers no feed has seen yet, or every ticker when forced.
 
     A failed lookup is not fatal: positions still sync, and that feed just has
     fewer symbols until the next check.
     """
-    entries = base_entries(state, positions)
+    entries = base_entries(state, book)
     tickers = {e["ticker"] for e in entries}
     feeds = load_feeds(args.ingest / FEEDS_FILE)
     for name, feed in feeds.items():
@@ -115,12 +170,11 @@ def page_size(args, state: dict) -> int:
     return state.get("page_size", DEFAULT_PAGE_SIZE)
 
 
-def make_plan(args, state: dict, positions) -> dict:
-    overrides = load_overrides(args.ingest / OVERRIDES_FILE)
-    state["symbols"] = resolve_all(positions, search, overrides, state.get("symbols", {}))
-    refresh_feeds(args, state, positions)
+def make_plan(args, state: dict, book: Book) -> dict:
+    resolve_book(args, state, book)
+    refresh_feeds(args, state, book)
     plan = build_plan(
-        positions,
+        book.positions,
         state["symbols"],
         state,
         layout_name=args.layout,
@@ -128,16 +182,24 @@ def make_plan(args, state: dict, positions) -> dict:
         activate=not args.no_activate,
         page_size=page_size(args, state),
         feeds=plan_feeds(load_feeds(args.ingest / FEEDS_FILE), state),
+        orders=book.orders,
+        holdings=book.holdings,
     )
     write_plan(args, plan)
     return plan
 
 
 def cmd_positions(args) -> int:
-    positions, closed, sources = load_positions(args.ingest)
-    for p in positions:
-        print(f"{p.ticker:8} {p.shares:>16} @ {p.entry_price} {p.currency}  ({p.trade_count} trades)")
-    print(f"{len(positions)} open, {len(closed)} closed, from {len(sources)} export(s)")
+    book = load_book(args)
+    for p in book.positions:
+        bought = f"  ({p.trade_count} trades)" if p.trade_count else ""
+        entry = p.entry_price.quantize(PRICE_PLACES).normalize()
+        print(f"{p.ticker:8} {p.shares:>16} @ {entry:f} {p.currency}{bought}")
+    for account, o in book.orders:
+        print(f"{o.ticker:8} {o.quantity:>16} @ {o.price} {o.currency}  pending {o.side} {o.kind} ({account})")
+    print(f"{len(book.positions)} open, {len(book.orders)} pending order(s), {len(book.closed)} closed")
+    for source in book.sources:
+        print(f"from {source}")
     return 0
 
 
@@ -167,17 +229,22 @@ def pnl_symbols(args, state: dict, positions) -> dict[str, list[str]]:
     for p in positions:
         row = feed_rows.get(p.ticker, {})
         feed_symbol = row.get("symbol") if row.get("status") in USABLE else None
-        symbols[p.ticker] = [s for s in (feed_symbol, state["symbols"][p.isin or p.ticker]) if s]
+        symbols[p.ticker] = [s for s in (feed_symbol, state["symbols"][p.key]) if s]
     return symbols
 
 
 def cmd_pnl(args) -> int:
     state = load_state(args.ingest)
-    positions, _, _ = load_positions(args.ingest)
+    book = load_book(args)
+    positions = book.positions
+    if not positions:
+        print("No open positions")
+        return 0
     known = state.get("symbols", {})
-    if any((p.isin or p.ticker) not in known for p in positions):
+    if any(p.key not in known for p in positions):
         # Only unknown tickers are searched, which needs TradingView running.
-        state["symbols"] = resolve_all(positions, search, load_overrides(args.ingest / OVERRIDES_FILE), known)
+        found = resolve_all(positions, search, load_overrides(args.ingest / OVERRIDES_FILE), known)
+        state["symbols"] = {**known, **found}
         save_state(args.ingest, state)
     result = pnl.compute(
         positions,
@@ -207,22 +274,25 @@ def print_pages(plan: dict) -> None:
         print(f"Page {index}: " + ", ".join(p["ticker"] for p in page))
 
 
+def describe_levels(levels: list[dict]) -> str:
+    return ", ".join(f"{level['kind'].replace('_', ' ')} {level['price']:g}" for level in levels)
+
+
 def cmd_plan(args) -> int:
     state = load_state(args.ingest)
-    positions, _, _ = load_positions(args.ingest)
-    plan = make_plan(args, state, positions)
+    plan = make_plan(args, state, load_book(args))
     save_state(args.ingest, state)
-    for p in plan["positions"]:
-        print(f"{p['ticker']:8} {p['tv_symbol']:18} {p['entry_price']} {p['currency']}")
+    for i in plan["instruments"]:
+        print(f"{i['ticker']:8} {i['tv_symbol']:18} {i['currency']}  {describe_levels(i['levels'])}")
     print_pages(plan)
     print(f"Plan written to {args.ingest / PLAN_FILE}: {plan['layout']['name']}, {plan['page_size']} per page")
     return 0
 
 
 def write_status(args, state: dict, plan: dict, verified: str) -> None:
-    positions, closed, sources = load_positions(args.ingest)
+    book = load_book(args)
     synced_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    block = render(positions, plan, state, closed, sources, synced_at, verified)
+    block = render(book.positions, plan, state, book.closed, book.sources, synced_at, verified, book.orders)
     write_notes(args.ingest / NOTES_FILE, block)
 
 
@@ -255,8 +325,7 @@ def remember_result(state: dict, result: dict) -> None:
 
 def cmd_sync(args) -> int:
     state = load_state(args.ingest)
-    positions, _, _ = load_positions(args.ingest)
-    plan = make_plan(args, state, positions)
+    plan = make_plan(args, state, load_book(args))
     save_state(args.ingest, state)
 
     ok, result = run_tv("portfolio", "apply", "--plan", str(args.ingest / PLAN_FILE))
@@ -278,7 +347,7 @@ def cmd_sync(args) -> int:
     print(f"Layout: {plan['layout']['name']} ({state['layout_id']}), {plan['page_size']} per page")
     print_pages(plan)
     removed = sum(p["drawn_lines_removed"] for p in result["panes"])
-    print(f"Entry lines: indicator {result['indicator']['name']} {result['indicator']['action']}, {removed} old drawn line(s) removed")
+    print(f"Level lines: indicator {result['indicator']['name']} {result['indicator']['action']}, {removed} old drawn line(s) removed")
     print(f"Verification {verified}")
     print(f"Notes: {args.ingest / NOTES_FILE}")
     return 0 if check.get("success") else 1
@@ -294,8 +363,7 @@ def cmd_verify(args) -> int:
 def cmd_page(args) -> int:
     if args.page_size is not None:
         state = load_state(args.ingest)
-        positions, _, _ = load_positions(args.ingest)
-        make_plan(args, state, positions)
+        make_plan(args, state, load_book(args))
         save_state(args.ingest, state)
 
     extra = ["--feed", args.feed] if args.feed else []
@@ -306,7 +374,7 @@ def cmd_page(args) -> int:
     print(f"Page {result['page']} of {result['pages']} on {result['feed']}, indicator added to {result['indicators_added']} pane(s)")
     for pane in result["panes"]:
         note = "  (feed has no symbol, showing primary)" if pane["fallback"] else ""
-        print(f"  {pane['pane'] + 1}. {pane['symbol']:24} entry {pane['price']}{note}")
+        print(f"  {pane['pane'] + 1}. {pane['symbol']:24} {describe_levels(pane['levels'])}{note}")
     return 0
 
 
@@ -330,9 +398,9 @@ def cmd_feed_list(args) -> int:
 
 def cmd_feed_check(args) -> int:
     state = load_state(args.ingest)
-    positions, _, _ = load_positions(args.ingest)
-    state["symbols"] = resolve_all(positions, search, load_overrides(args.ingest / OVERRIDES_FILE), state.get("symbols", {}))
-    entries = base_entries(state, positions)
+    book = load_book(args)
+    resolve_book(args, state, book)
+    entries = base_entries(state, book)
     feeds = load_feeds(args.ingest / FEEDS_FILE)
     if args.name and args.name not in feeds:
         raise ValueError(f"No feed named {args.name}")
@@ -363,6 +431,43 @@ def cmd_feed_pin(args) -> int:
     pin_symbol(args.ingest / FEEDS_FILE, args.name, args.ticker, args.symbol)
     print(f"{args.name} {args.ticker}: {args.symbol or 'pin cleared'}. Run `t212-tv feed check {args.name}`, then `t212-tv sync`.")
     return 0
+
+
+def cmd_live_import(args) -> int:
+    text = "\n".join(sys.stdin.read() if str(path) == "-" else path.read_text(encoding="utf-8") for path in args.files)
+    for account, events in live.import_snapshots(args.ingest, text).items():
+        print(f"{account}: {'no changes' if not events else ''}".rstrip())
+        for event in events:
+            print(f"  {event}")
+    print(f"Stored in {args.ingest / live.LIVE_FILE}. Run `t212-tv sync` to update TradingView.")
+    return 0
+
+
+def cmd_live_show(args) -> int:
+    args.source = "live"
+    return cmd_positions(args)
+
+
+def cmd_monitor(args) -> int:
+    return monitor.run(args, load_state(args.ingest))
+
+
+def add_live_commands(commands):
+    group = commands.add_parser("live", help="Web snapshots of pending orders and positions").add_subparsers(
+        dest="live_command", required=True
+    )
+    add = group.add_parser("import", help="Store snapshot parts saved from browser/t212_snapshot.js")
+    add.add_argument("files", nargs="+", type=Path, help="Snapshot files; - for stdin")
+    add.set_defaults(run=cmd_live_import)
+    group.add_parser("show", help="Show the stored positions and pending orders").set_defaults(run=cmd_live_show)
+
+    watch = commands.add_parser("monitor", help="Track pending orders and positions against live prices")
+    watch.add_argument("--near", type=float, default=3.0, help="Flag an order within this percent (default: 3)")
+    watch.add_argument("--watch", type=int, metavar="SECONDS", help="Repeat at this interval, at least 15")
+    watch.add_argument("--changes", action="store_true", help="Print only orders whose status changed since the last run")
+    watch.add_argument("--json", action="store_true", help="Print JSON instead of tables")
+    watch.set_defaults(run=cmd_monitor)
+    return group
 
 
 def add_feed_commands(commands) -> None:
@@ -397,7 +502,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--ingest",
         type=Path,
         default=os.environ.get("T212_INGEST"),
-        help="Folder holding the CSV exports (or set T212_INGEST)",
+        help="Folder holding the snapshots or CSV exports (or set T212_INGEST)",
+    )
+    parser.add_argument(
+        "--source",
+        choices=["auto", "live", "csv"],
+        default="auto",
+        help="Positions from web snapshots or CSV exports (default: snapshots when present)",
     )
     parser.add_argument("--layout", default=DEFAULT_LAYOUT)
     parser.add_argument("--watchlist", default=DEFAULT_WATCHLIST)
@@ -425,6 +536,8 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--json", action="store_true", help="Print JSON instead of a table")
     report.add_argument("--save", action="store_true", help=f"Also write {PNL_FILE} into the ingest folder")
     report.set_defaults(run=cmd_pnl)
+    live_group = add_live_commands(commands)
+    add_account_commands(commands, live_group)
     add_feed_commands(commands)
     return parser
 

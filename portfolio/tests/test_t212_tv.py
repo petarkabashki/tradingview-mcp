@@ -2,11 +2,11 @@
 
 import json
 from argparse import Namespace
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 
 import pytest
-
 from t212_tv.cli import STATE_FILE, load_state, page_size, remember_result
 from t212_tv.notes import BEGIN, END, render, write_notes
 from t212_tv.parser import ExportError, read_exports
@@ -152,6 +152,24 @@ def test_ambiguous_symbol_is_not_guessed(tmp_path):
     assert "ambiguous" in why
 
 
+def test_the_exchange_from_the_snapshot_settles_a_double_listing(tmp_path):
+    position = replace(one_position(tmp_path), market="NYSE")
+    results = [result("AAA", "NASDAQ"), result("AAA", "NYSE")]
+    assert pick_symbol(position, results) == ("NYSE:AAA", "")
+    assert pick_symbol(position, results[:1])[0] is None
+
+
+def test_a_short_london_ticker_matches_its_dotted_symbol(tmp_path):
+    position = one_position(tmp_path, "GBX")
+    assert pick_symbol(position, [result("AA.", "LSE"), result("AAA.", "LSE"), result("AAA", "NYSE")]) == ("LSE:AAA.", "")
+
+
+def test_a_london_symbol_the_plain_search_omits_is_searched_with_its_dot(tmp_path):
+    position = one_position(tmp_path, "GBX")
+    answers = {"AAA": [result("AAA", "NYSE")], "AAA.": [result("AAA.", "LSE")]}
+    assert resolve_all([position], answers.__getitem__, {}, {}) == {position.key: "LSE:AAA."}
+
+
 def test_unknown_currency_is_not_guessed(tmp_path):
     symbol, why = pick_symbol(one_position(tmp_path, "CHF"), [result("AAA", "SIX")])
     assert symbol is None
@@ -177,13 +195,13 @@ def test_plan_carries_known_ids_and_line_style(tmp_path):
     position = one_position(tmp_path)
     state = {"watchlist_id": 7, "layout_id": "abc"}
     plan = build_plan([position], {"USAAA": "NASDAQ:AAA"}, state)
-    assert plan["version"] == 4
+    assert plan["version"] == 5
     assert plan["watchlist"]["id"] == 7
     assert plan["layout"] == {"name": "T212 Positions", "id": "abc"}
     assert plan["line"] == {"color": "#00C853", "width": 4, "style": 2, "tag": "T212 entry"}
-    assert plan["positions"][0]["entry_price"] == 100.0
+    assert plan["instruments"][0]["levels"] == [{"kind": "entry", "price": 100.0, "quantity": 1.0, "account": ""}]
     assert plan["indicator"]["name"] == "T212 Entries"
-    assert '"AAA|USD" => 100.0' in plan["indicator"]["source"]
+    assert 'if key == "AAA|USD"\n    p0 := 100\n' in plan["indicator"]["source"]
 
 
 def several_positions(tmp_path, tickers):
@@ -250,7 +268,7 @@ def notes_block(tmp_path, feeds=None, feed_state=None):
 
 def test_notes_record_assets_and_artefacts(tmp_path):
     block = notes_block(tmp_path)
-    for expected in ("https://www.tradingview.com/chart/abc/", "t212-positions", "NASDAQ:AAA", "T212 Entries", "100 USD"):
+    for expected in ("https://www.tradingview.com/chart/abc/", "t212-positions", "NASDAQ:AAA", "T212 Entries", "100 USD", "entry 100 x 1"):
         assert expected in block
 
 

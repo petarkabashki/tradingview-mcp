@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from t212_tv.plan import plan_pages
-from t212_tv.positions import Position
+from t212_tv.plan import LEVEL_STYLES, plan_pages
+from t212_tv.positions import PRICE_PLACES, Position
 
 BEGIN = "<!-- t212-tv:begin (generated, edits here are replaced on sync) -->"
 END = "<!-- t212-tv:end -->"
@@ -30,7 +30,7 @@ def _layout_row(plan: dict) -> list:
 def _feed_rows(plan: dict, state: dict) -> list[list]:
     rows = []
     for feed in plan["feeds"]:
-        missing = sorted(set(p["ticker"] for p in plan["positions"]) - set(feed["symbols"]))
+        missing = sorted({i["ticker"] for i in plan["instruments"] if i["currency"] == "USD"} - set(feed["symbols"]))
         details = f"{len(feed['symbols'])} symbols" + (f", missing {', '.join(missing)}" if missing else "")
         feed_id = state.get("feeds", {}).get(feed["name"], {}).get("watchlist_id") or "not created"
         rows.append([f"Feed `{feed['name']}`", feed["watchlist"]["name"], feed_id, details])
@@ -49,7 +49,61 @@ def _feed_table(plan: dict, state: dict) -> str:
             return "none"
         return f"{row['symbol']} ({row['status']})"
 
-    return _table(["Ticker", *names], [[p["ticker"], *[cell(n, p["ticker"]) for n in names]] for p in plan["positions"]])
+    return _table(["Ticker", *names], [[i["ticker"], *[cell(n, i["ticker"]) for n in names]] for i in plan["instruments"]])
+
+
+def _number(value) -> str:
+    return f"{value.normalize():f}"
+
+
+def _chart_table(plan: dict) -> str:
+    rows = []
+    for page, entries in enumerate(plan_pages(plan), start=1):
+        for pane, instrument in enumerate(entries, start=1):
+            levels = "; ".join(
+                f"{LEVEL_STYLES[level['kind']]['label'].removeprefix('T212 ')} {level['price']:g} x {level['quantity']:g}"
+                + (f" ({level['account']})" if level["account"] else "")
+                for level in instrument["levels"]
+            )
+            rows.append([page, pane, instrument["ticker"], instrument["tv_symbol"], instrument["currency"], levels])
+    return _table(["Page", "Pane", "Ticker", "TradingView", "Currency", "Levels"], rows)
+
+
+def _position_table(positions: list[Position]) -> str:
+    return _table(
+        ["Ticker", "Name", "ISIN or code", "Shares", "Entry", "Cost", "First buy (UTC)"],
+        [
+            [
+                p.ticker,
+                p.name,
+                p.isin or p.code,
+                _number(p.shares),
+                f"{_number(p.entry_price.quantize(PRICE_PLACES))} {p.currency}",
+                f"{p.cost:.2f} {p.currency}",
+                # A web snapshot does not say when it was bought.
+                p.first_buy.strftime("%Y-%m-%d %H:%M") if p.trade_count else "n/a",
+            ]
+            for p in positions
+        ],
+    )
+
+
+def _order_table(orders: list) -> str:
+    return _table(
+        ["Account", "Ticker", "Name", "Order", "Quantity", "Price", "Value"],
+        [
+            [
+                account,
+                o.ticker,
+                o.name,
+                f"{o.side} {o.kind}",
+                _number(o.quantity),
+                f"{_number(o.price)} {o.currency}",
+                f"{o.quantity * o.price:.2f} {o.currency}",
+            ]
+            for account, o in orders
+        ],
+    )
 
 
 def render(
@@ -60,52 +114,42 @@ def render(
     sources: list[str],
     synced_at: str,
     verified: str,
+    orders: list | None = None,
 ) -> str:
     line = plan["line"]
-    symbols = {p["ticker"]: p["tv_symbol"] for p in plan["positions"]}
-    places = {
-        p["ticker"]: (page, pane)
-        for page, entries in enumerate(plan_pages(plan), start=1)
-        for pane, p in enumerate(entries, start=1)
-    }
-
     artefacts = _table(
         ["Artefact", "Name", "ID", "Details"],
         [
-            ["Watchlist", plan["watchlist"]["name"], state.get("watchlist_id") or "not created", f"{len(positions)} symbols"],
+            ["Watchlist", plan["watchlist"]["name"], state.get("watchlist_id") or "not created", f"{len(plan['instruments'])} symbols"],
             _layout_row(plan),
             *_feed_rows(plan, state),
-            ["Entry lines", plan["indicator"]["name"], "private Pine script", f"{line['color']}, width {line['width']}, dashed, any held symbol"],
-        ],
-    )
-    assets = _table(
-        ["Page", "Pane", "Ticker", "Name", "ISIN", "TradingView", "Shares", "Entry", "Cost", "First buy (UTC)"],
-        [
             [
-                *places[p.ticker],
-                p.ticker,
-                p.name,
-                p.isin,
-                symbols[p.ticker],
-                f"{p.shares.normalize():f}",
-                f"{p.entry_price.normalize():f} {p.currency}",
-                f"{p.cost:.2f} {p.currency}",
-                p.first_buy.strftime("%Y-%m-%d %H:%M"),
-            ]
-            for p in positions
+                "Level lines",
+                plan["indicator"]["name"],
+                "private Pine script",
+                f"entries {line['color']} dashed, orders solid (buy limit {LEVEL_STYLES['buy_limit']['color']}), any listed symbol",
+            ],
         ],
     )
     body = [
         BEGIN,
         "## Sync status",
-        f"- Last sync: {synced_at}\n- Verification: {verified}\n- Source exports: {', '.join(sources)}",
+        f"- Last sync: {synced_at}\n- Verification: {verified}\n- Source: {', '.join(sources)}",
         "## TradingView artefacts",
         artefacts,
-        "## Assets",
-        assets,
-        "Entry is pooled average cost across the exports above, in the quote currency, before FX fees. "
-        "A position bought before the earliest export would differ from the Trading 212 average.",
+        "## Charts",
+        _chart_table(plan),
     ]
+    if orders:
+        body += ["## Pending orders", _order_table(orders)]
+    if positions:
+        body += [
+            "## Open positions",
+            _position_table(positions),
+            "Entry is the average price in the quote currency, before FX fees. From CSV exports it is "
+            "pooled across them, so a position bought before the earliest export would differ from the "
+            "Trading 212 average.",
+        ]
     if plan["feeds"]:
         body += [
             "## Out-of-hours feeds",

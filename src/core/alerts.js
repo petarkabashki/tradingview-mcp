@@ -15,15 +15,31 @@ const CONDITION_TYPE_MAP = {
   less_than: 'less', less: 'less', below: 'less', '<': 'less',
 };
 
-export async function create({ condition, price, message }) {
+// An exchange-qualified symbol, such as BATS:AAPL or LSE:RR.
+const SYMBOL_PATTERN = /^[A-Z0-9_]+:[A-Z0-9._!]+$/;
+const DEFAULT_EXPIRY_DAYS = 30;
+
+/**
+ * `symbol` defaults to the active chart's. `expiryDays` 0 makes an open-ended alert.
+ */
+export async function create({ condition, price, message, symbol, expiryDays, _deps } = {}) {
+  const run = _deps?.evaluate || evaluate;
   const p = requireFinite(price, 'price');
+  if (symbol != null && !SYMBOL_PATTERN.test(symbol)) {
+    throw new Error(`symbol must look like EXCHANGE:TICKER, got ${symbol}`);
+  }
+  const days = expiryDays == null ? DEFAULT_EXPIRY_DAYS : requireFinite(expiryDays, 'expiry_days');
+  if (days < 0) throw new Error('expiry_days must be 0 (open-ended) or more');
   const condType = CONDITION_TYPE_MAP[String(condition || 'crossing').trim().toLowerCase()] || 'cross';
 
-  return evaluate(`
+  return run(`
     (function() {
       try {
-        var ms = window.TradingViewApi._activeChartWidgetWV.value()._chartWidget.model().mainSeries();
-        var sym = (ms.proSymbol && ms.proSymbol()) || (ms.symbol && ms.symbol());
+        var sym = ${symbol ? safeString(symbol) : 'null'};
+        if (!sym) {
+          var ms = window.TradingViewApi._activeChartWidgetWV.value()._chartWidget.model().mainSeries();
+          sym = (ms.proSymbol && ms.proSymbol()) || (ms.symbol && ms.symbol());
+        }
         if (!sym) return { success: false, error: 'Could not read current chart symbol from TradingView' };
         var price = ${JSON.stringify(p)};
         var condType = ${safeString(condType)};
@@ -42,7 +58,7 @@ export async function create({ condition, price, message }) {
           popup: true, auto_deactivate: true,
           email: false, sms_over_email: false, mobile_push: true,
           web_hook: null, name: null,
-          expiration: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+          expiration: ${days ? `new Date(Date.now() + ${days} * 24 * 3600 * 1000).toISOString()` : 'null'},
           active: true, ignore_warnings: true
         };
         var x = new XMLHttpRequest();

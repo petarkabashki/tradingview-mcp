@@ -61,6 +61,32 @@ export function shellIndexForLayout(shellTitles, layoutName) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+/** Position of the last new-tab page in the tab bar, or null if there is none. */
+export function shellIndexForLanding(shellTitles) {
+  const index = shellTitles.lastIndexOf('New tab');
+  return index === -1 ? null : index;
+}
+
+/**
+ * Make a new-tab page the active tab. Picking a layout replaces whichever tab is
+ * active, not the tab holding the list, so anything else active would be lost.
+ */
+async function activateLandingTab() {
+  return withShell(async (evalIn) => {
+    const titles = await evalIn(`
+      Array.from(document.querySelectorAll('.tabs-container .tab')).map(function(t) {
+        return (t.textContent || '').trim();
+      })
+    `);
+    const index = shellIndexForLanding(titles);
+    if (index === null) return false;
+    const tab = `document.querySelectorAll('.tabs-container .tab')[${index}]`;
+    await evalIn(`${tab}.click()`);
+    await new Promise(r => setTimeout(r, 400));
+    return evalIn(`${tab}.classList.contains('active')`);
+  });
+}
+
 /** Make a layout's tab the active one in the tab bar. Null if it cannot be identified. */
 async function activateShellTab(targetId) {
   const layoutName = await withTarget(targetId, (evalIn) =>
@@ -202,6 +228,9 @@ export async function newTab({ layout, name } = {}) {
   }
 
   if (!landing) throw new Error('New tab opened but its landing page target was not found.');
+  if (!(await activateLandingTab())) {
+    throw new Error('Could not activate the new-tab page; picking a layout would replace another tab.');
+  }
 
   // Snapshot existing chart targets so we can spot the one the pick creates.
   const beforeResp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`);

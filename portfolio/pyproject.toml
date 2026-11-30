@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 t212-tv = "t212_tv.cli:main"
+t212-order = "t212_tv.trade:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

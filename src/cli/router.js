@@ -131,8 +131,8 @@ export async function run(argv) {
 async function execute(handler, values, positionals) {
   try {
     const result = await handler(values, positionals);
-    console.log(JSON.stringify(result, null, 2));
-    process.exit(0);
+    // Exit only once written: exiting at once cuts a long result off in a pipe.
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`, () => process.exit(0));
   } catch (err) {
     handleError(err);
   }

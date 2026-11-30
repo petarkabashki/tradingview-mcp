@@ -3,12 +3,14 @@ import { jsonResult } from './_format.js';
 import * as core from '../core/alerts.js';
 
 export function registerAlertTools(server) {
-  server.tool('alert_create', 'Create a price alert on the current chart symbol via TradingView\'s alert API', {
+  server.tool('alert_create', 'Create a price alert via TradingView\'s alert API', {
     condition: z.string().describe('Alert condition: "crossing", "greater_than", or "less_than"'),
     price: z.coerce.number().describe('Price level for the alert'),
     message: z.string().optional().describe('Alert message'),
-  }, async ({ condition, price, message }) => {
-    try { return jsonResult(await core.create({ condition, price, message })); }
+    symbol: z.string().optional().describe('EXCHANGE:TICKER (default: the active chart symbol)'),
+    expiry_days: z.coerce.number().optional().describe('Days until expiry; 0 for open-ended (default 30)'),
+  }, async ({ condition, price, message, symbol, expiry_days }) => {
+    try { return jsonResult(await core.create({ condition, price, message, symbol, expiryDays: expiry_days })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 

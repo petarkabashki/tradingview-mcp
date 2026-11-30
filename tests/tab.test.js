@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { shellIndexForLayout } from '../src/core/tab.js';
+import { shellIndexForLanding, shellIndexForLayout } from '../src/core/tab.js';
 
 const TITLES = ['TSLA▲ 358.22+4.23%/ Main', 'AAPL▼ 190.10−1.19%/ Main 2', 'New tab'];
 
@@ -25,5 +25,15 @@ describe('shellIndexForLayout', () => {
   it('finds nothing without a name or a match', () => {
     assert.equal(shellIndexForLayout(TITLES, null), null);
     assert.equal(shellIndexForLayout(TITLES, 'Other'), null);
+  });
+});
+
+describe('shellIndexForLanding', () => {
+  it('finds the last new-tab page', () => {
+    assert.equal(shellIndexForLanding(['New tab', 'AAPL/ Main', 'New tab']), 2);
+  });
+
+  it('finds nothing when every tab holds a chart', () => {
+    assert.equal(shellIndexForLanding(['AAPL/ New tab ideas']), null);
   });
 });

@@ -14,11 +14,15 @@ register('alert', {
         price: { type: 'string', short: 'p', description: 'Price level' },
         condition: { type: 'string', short: 'c', description: 'Condition: crossing, greater_than, less_than' },
         message: { type: 'string', short: 'm', description: 'Alert message' },
+        symbol: { type: 'string', short: 's', description: 'EXCHANGE:TICKER (default: the active chart)' },
+        'expiry-days': { type: 'string', description: 'Days until expiry; 0 for open-ended (default 30)' },
       },
       handler: (opts) => core.create({
         price: Number(opts.price),
         condition: opts.condition || 'crossing',
         message: opts.message,
+        symbol: opts.symbol,
+        expiryDays: opts['expiry-days'] == null ? undefined : Number(opts['expiry-days']),
       }),
     }],
     ['delete', {

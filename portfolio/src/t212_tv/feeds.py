@@ -48,10 +48,10 @@ def fetch_json(url: str, params: dict) -> dict | None:
         return json.load(response)
 
 
-def scan(symbol: str) -> dict:
+def scan(symbol: str, fields: str = SCAN_FIELDS) -> dict:
     """Latest data for a symbol, or empty when the scanner does not cover it."""
     try:
-        return fetch_json(SCANNER_URL, {"symbol": symbol, "fields": SCAN_FIELDS, "no_404": "true"}) or {}
+        return fetch_json(SCANNER_URL, {"symbol": symbol, "fields": fields, "no_404": "true"}) or {}
     except urllib.error.HTTPError:
         return {}
 
