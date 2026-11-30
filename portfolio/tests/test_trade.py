@@ -79,13 +79,47 @@ def audit(tmp_path):
 @pytest.mark.parametrize("marker", trade.AGENT_MARKERS)
 def test_refused_inside_an_agent(marker):
     with pytest.raises(trade.Refused, match="agent"):
-        trade.require_human({marker: "1"}, (Tty(), Tty()))
+        trade.require_human({marker: "1"}, (Tty(), Tty()), list)
 
 
 def test_refused_without_a_terminal():
     with pytest.raises(trade.Refused, match="terminal"):
-        trade.require_human({}, (Tty(), io.StringIO()))
-    trade.require_human({}, (Tty(), Tty()))
+        trade.require_human({}, (Tty(), io.StringIO()), list)
+    trade.require_human({}, (Tty(), Tty()), list)
+
+
+def fake_proc(root, *chain):
+    """Processes from the youngest up; each is (name, command line words)."""
+    for index, (name, words) in enumerate(chain):
+        pid, parent = 100 + index, 101 + index if index + 1 < len(chain) else 1
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "stat").write_text(f"{pid} ({name}) S {parent} 0 0")
+        (root / str(pid) / "cmdline").write_bytes("\0".join(words).encode() + b"\0")
+    return trade.agent_ancestors(root, 100)
+
+
+@pytest.mark.parametrize("name, words, agent", [
+    ("claude", ["claude"], "claude"),
+    ("2.1.0", ["/home/x/.local/bin/claude"], "claude"),
+    ("codex", ["/opt/codex/bin/codex", "exec"], "codex"),
+    ("grok-1.0.0-linu", ["grok"], "grok"),
+    ("python", ["/venv/bin/python", "/venv/bin/omnigent"], "omnigent"),
+    ("python", ["python", "-m", "omnigent.server"], "omnigent"),
+    ("node", ["node", "/usr/bin/gemini"], "gemini"),
+])
+def test_an_agent_among_the_parents_is_found(tmp_path, name, words, agent):
+    assert agent in fake_proc(tmp_path, ("t212-order", ["t212-order"]), (name, words), ("zsh", ["zsh"]))
+
+
+def test_a_persons_own_shell_has_no_agent_parent(tmp_path):
+    chain = [("python", ["python", "t212-order"]), ("uv", ["uv", "run"]), ("zsh (login)", ["-zsh"]),
+             ("tmux: server", ["tmux"]), ("claude-notes", ["vim", "/home/x/claude/notes.md"])]
+    assert fake_proc(tmp_path, *chain) == []
+
+
+def test_refused_when_started_by_an_agent_without_markers():
+    with pytest.raises(trade.Refused, match="started by codex"):
+        trade.require_human({}, (Tty(), Tty()), lambda: ["codex"])
 
 
 def test_main_refuses_before_reading_any_key(monkeypatch, tmp_path, capsys):

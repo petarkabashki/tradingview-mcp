@@ -14,6 +14,8 @@ If the user specifies a different install path, use that instead of `~/tradingvi
 
 ## Step 2: Add to MCP Config
 
+With Claude Code, Codex or Grok, ask the user to run `scripts/agent-setup.sh mcp`, then skip to step 3. For another agent, or by hand:
+
 Add the server to the user's Claude Code MCP configuration. The config file is at `~/.claude/.mcp.json` (global) or `.mcp.json` (project-level).
 
 ```json
@@ -124,6 +126,6 @@ Then `tv status`, `tv quote`, `tv pine compile`, etc. work from anywhere.
 
 ## What to Read Next
 
-- `CLAUDE.md` — Decision tree for which tool to use when (auto-loaded by Claude Code)
+- `AGENTS.md` — Decision tree for which tool to use when (Claude Code loads it through `CLAUDE.md`)
 - `README.md` — Full tool reference (78 MCP tools, 30 CLI commands)
 - `RESEARCH.md` — Research context and open questions

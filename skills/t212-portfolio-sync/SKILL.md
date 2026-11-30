@@ -5,6 +5,9 @@ description: Read pending limit/stop orders and positions from the signed-in Tra
 
 # Trading 212 Portfolio Sync
 
+Paths here are relative to the repository root, two directories above this skill's
+real location (resolve links first). Run commands from there.
+
 You keep TradingView in step with the user's Trading 212 orders and positions. The Python tool in `portfolio/` reads a web snapshot or the CSV exports. The `tv portfolio` commands do the TradingView writes.
 
 The loop is: snapshot (step A) → import (step B) → sync to TradingView (steps 1 to 6) → monitor (step C).
@@ -35,11 +38,13 @@ The ingest folder holds personal trade data. Never commit it, and never copy it 
 
 ## Step A: Snapshot Trading 212
 
-Pending orders are only in the app, not in the CSV exports. Read them with the claude-in-chrome tools from the user's signed-in browser.
+Pending orders are only in the app, not in the CSV exports. Read them from the user's signed-in browser with any tool that can run JavaScript in a tab (in Claude Code, `javascript_tool` from claude-in-chrome).
+
+Without such a tool, ask the user to do it: on the signed-in tab, open the developer console, run the whole of `portfolio/browser/t212_snapshot.js`, run `copy(window.__t212snap.join('\n'))`, and save the clipboard to `<folder>/inbox/<account>.txt`. Then go to step B.
 
 1. Open a new tab on `https://app.trading212.com`. If it asks for a sign-in, stop and ask the user to sign in. Never enter credentials.
 2. Take a screenshot and note which account shows at the top left.
-3. Run the whole of `portfolio/browser/t212_snapshot.js` with `javascript_tool`. It returns part 1, headed `T212SNAP 1/<n>`. Fetch the others with `window.__t212snap[1]`, `[2]` and so on.
+3. Run the whole of `portfolio/browser/t212_snapshot.js` in that tab. It returns part 1, headed `T212SNAP 1/<n>`. Fetch the others with `window.__t212snap[1]`, `[2]` and so on.
 4. Write every part exactly as returned to `<folder>/inbox/<account>.txt`. A checksum refuses a part that was copied wrong or left out.
 5. For another account, open the account switcher at the top left, pick it, then run `await window.__t212take()` and repeat from step 4. Snapshot Invest and Stocks ISA. The CFD account is not supported.
 6. Switch back to the account that showed first, and close the tab.

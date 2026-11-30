@@ -17,6 +17,7 @@ import getpass
 import http.client
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -32,7 +33,15 @@ from t212_tv.pull import INSTRUMENTS_FILE
 
 AUDIT_FILE = "t212-orders-audit.log"
 LOCK_FILE = ".t212-order.lock"
-AGENT_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT", "CODEX_SANDBOX", "OMNIGENT")
+# Set by agent tools in the shells they start: Claude Code, Codex, Grok, Omnigent,
+# Gemini CLI, Cursor's agent, OpenCode, and the generic AI_AGENT.
+AGENT_MARKERS = (
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
+    "GROK_AGENT", "OMNIGENT", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "AI_AGENT",
+)
+# The same tools by program name, for a shell that lost or never had a marker.
+AGENT_PROGRAMS = re.compile(r"(claude|codex|grok|omnigent|gemini|cursor-agent|opencode|aider)(-\d.*)?")
 VALIDITY = {"day": "DAY", "gtc": "GOOD_TILL_CANCEL"}
 MOVABLE = {"NEW", "CONFIRMED", "UNCONFIRMED", "LOCAL", "PARTIALLY_FILLED"}
 # An order in one of these will not change again.
@@ -49,8 +58,33 @@ class Uncertain(ApiError):
     """The request may or may not have taken effect."""
 
 
-def require_human(environ=os.environ, streams=None) -> None:
+def agent_ancestors(proc: Path = Path("/proc"), pid: int | None = None) -> list[str]:
+    """Agent tools among the processes that started this one. Needs /proc (Linux)."""
+    found, seen = [], set()
+    pid = os.getpid() if pid is None else pid
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        folder = proc / str(pid)
+        try:
+            stat = (folder / "stat").read_text(errors="replace")
+            words = (folder / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            break
+        # "pid (name) state parent ...", where the name may itself hold spaces or brackets.
+        name = stat[stat.find("(") + 1 : stat.rfind(")")]
+        # The program, or the script an interpreter runs (`python -m omnigent.server`).
+        script = words[2].split(".")[0] if words[1:2] == ["-m"] and len(words) > 2 else "".join(words[1:2])
+        for word in (name, words[0], script):
+            base = os.path.basename(word)
+            if AGENT_PROGRAMS.fullmatch(base) and base not in found:
+                found.append(base)
+        pid = int(stat[stat.rfind(")") + 1 :].split()[1])
+    return found
+
+
+def require_human(environ=os.environ, streams=None, ancestors=agent_ancestors) -> None:
     found = [name for name in AGENT_MARKERS if name in environ]
+    found += [f"started by {name}" for name in ancestors()]
     if found:
         raise Refused(
             f"Order changes are for a person at a terminal, and this looks like an agent session ({', '.join(found)}). "

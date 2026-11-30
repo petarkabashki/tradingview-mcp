@@ -1,5 +1,5 @@
 // Read-only snapshot of the Trading 212 account showing in app.trading212.com.
-// Run the whole file in that tab (claude-in-chrome javascript_tool). It returns
+// Run the whole file in that tab (developer console or a browser tool). It returns
 // part 1; fetch the rest with window.__t212snap[1], [2] and so on, save every
 // part as returned, and load them with `t212-tv live import`. The file stays
 // loaded until the tab reloads, so after switching account in the same tab,

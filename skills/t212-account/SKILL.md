@@ -5,6 +5,9 @@ description: Work with a Trading 212 account through its API - refresh pending o
 
 # Trading 212 account
 
+Paths here are relative to the repository root, two directories above this skill's
+real location (resolve links first). Run commands from there.
+
 Run everything through `scripts/t212.sh` from the repo root (`scripts/t212.sh help`).
 It keeps data in `../ingest` (`T212_INGEST`) and uses CDP port 9223 (`TV_CDP_PORT`).
 For web snapshots and chart sync, see `skills/t212-portfolio-sync/SKILL.md`.

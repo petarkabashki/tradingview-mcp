@@ -115,9 +115,11 @@ scripts\launch_tv_debug.bat
 **Or use the MCP tool** (auto-detects your install):
 > "Use tv_launch to start TradingView in debug mode"
 
-### 3. Add to Claude Code
+### 3. Add to your agent
 
-Add to your Claude Code MCP config (`~/.claude/.mcp.json` or project `.mcp.json`):
+For Claude Code, Codex and Grok, `scripts/agent-setup.sh mcp` registers the server (CDP port 9223 unless `TV_CDP_PORT` is set), `scripts/agent-setup.sh skills --user` makes the skills available in every project, and `scripts/agent-setup.sh status` shows what each can see. Instructions for all agents are in [`AGENTS.md`](AGENTS.md).
+
+To add it by hand, put this in your MCP config (for Claude Code `~/.claude/.mcp.json` or project `.mcp.json`):
 
 ```json
 {
@@ -201,11 +203,11 @@ tv stream tables --filter Profiler       # table data monitoring
 tv stream all                            # all panes at once (multi-symbol)
 ```
 
-## How Claude Knows Which Tool to Use
+## How the Agent Knows Which Tool to Use
 
-Claude reads [`CLAUDE.md`](CLAUDE.md) automatically when working in this project. It contains a complete decision tree:
+Agents read [`AGENTS.md`](AGENTS.md) when working in this project (Claude Code through `CLAUDE.md`). It contains a complete decision tree:
 
-| You say... | Claude uses... |
+| You say... | The agent uses... |
 |------------|---------------|
 | "What's on my chart?" | `chart_get_state` → `data_get_study_values` → `quote_get` |
 | "What levels are showing?" | `data_get_pine_lines` → `data_get_pine_labels` |
